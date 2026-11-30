@@ -51,18 +51,21 @@ def start_verification(body: VerifyRequest, request: Request):
         tx.execute('INSERT INTO verification_calls VALUES(?,?,?,?,?,?,?,?,?)',
                    (vid, body.case_id, body.scheme_id, seal(body.phone), 'queued', None, None, now, now))
     try:
+        user_data = {'scheme_name': scheme['name'], 'declared_facts': json.dumps(declared)}
+        for k, v in declared.items():
+            user_data[k] = str(v)
         r = httpx.post(API + '/call', headers=headers, timeout=15, json={
             'agent_id': os.environ['BOLNA_AGENT_ID'],
             'recipient_phone_number': body.phone,
-            # Variables the agent prompt can use, e.g. {scheme_name}; keep these minimal.
-            'user_data': {'scheme_name': scheme['name'], 'declared_facts': json.dumps(declared)}})
+            'user_data': user_data})
         r.raise_for_status()
         execution_id = r.json().get('execution_id')
-    except httpx.HTTPError:
+    except httpx.HTTPError as exc:
         with case_store.transaction(body.case_id) as tx:
             tx.execute("UPDATE verification_calls SET status='failed',phone_cipher='',updated_at=? WHERE id=?",
                        (time.time(), vid))
-        raise HTTPException(502, 'Could not place the call; try again later')
+        detail = getattr(getattr(exc, 'response', None), 'text', str(exc))
+        raise HTTPException(502, f'Could not place the call: {detail}')
     with case_store.transaction(body.case_id) as tx:
         tx.execute("UPDATE verification_calls SET status='calling',execution_id=?,updated_at=? WHERE id=?",
                    (execution_id, time.time(), vid))
